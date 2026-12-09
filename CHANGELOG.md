@@ -2,6 +2,21 @@
 
 Numérotation **1.V.C** : V change avec les nouvelles fonctions, C avec les correctifs (sécurité et bugs). Une version corrective se met à jour sans rien changer à la configuration.
 
+## 1.1.2
+
+Correctif.
+
+- **Connexion SSH rapide depuis Guacamole** (et tout client qui ouvre aussi le SFTP) : une demande SFTP ou SCP est maintenant refusée tout de suite. Avant, elle ouvrait la CLI et le client attendait 30 s à 1 min avant d'afficher le terminal.
+- `ssh admin@<switch> "show version"` exécute directement la commande dans la CLI, avec les droits du compte (pratique pour des scripts).
+
+## 1.1.1
+
+Correctif.
+
+- **Spanning-tree rapide sur tous les switchs** : mstpd est maintenant installé d'office par la mise à jour. Sans lui, le switch tournait en STP classique : chaque port branché restait bloqué 30 s, le portfast n'avait aucun effet, et un PC n'obtenait pas son adresse DHCP du premier coup. Après la mise à jour, le switch passe tout seul en RSTP, sans redémarrage.
+- `show spanning-tree` affiche le protocole réellement utilisé (avant : « rstp » même en STP classique).
+- **Filtres sur les commandes show** : `| include`, `| exclude`, `| begin` et `| count`, avec une expression régulière. Exemple : `show running-config | include vlan|spanning`.
+
 ## 1.1.0
 
 Nouvelles fonctions : **image compacte et live CD pour les petites machines**, **connexion SSO** à l'interface web, suffixe DNS, commandes `clear`.

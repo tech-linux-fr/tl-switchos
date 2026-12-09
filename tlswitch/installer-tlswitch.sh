@@ -152,6 +152,16 @@ cat > /usr/local/bin/tlsh <<'EOF'
 #!/bin/sh
 # Shell de connexion des comptes du switch : ouvre la CLI (en root via sudo, le niveau
 # de privilege est verifie dans la CLI d'apres "username ... privilege").
+# ssh admin@switch "show version" : la commande passe par la CLI (memes droits).
+# SFTP/SCP refuses tout de suite : sinon le client (ex. Guacamole) attend une reponse qui ne vient pas.
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    */sftp-server*|*internal-sftp*|scp\ *|rsync\ *)
+      echo "TL-SwitchOS : transfert de fichiers non disponible (SFTP/SCP)" >&2; exit 1 ;;
+  esac
+  if [ "$(id -u)" = 0 ]; then printf '%s\n' "$2" | /usr/local/sbin/tlswitch cli; exit $?; fi
+  printf '%s\n' "$2" | sudo -n /usr/local/sbin/tlswitch cli; exit $?
+fi
 if [ "$(id -u)" = 0 ]; then exec /usr/local/sbin/tlswitch cli "$@"; fi
 exec sudo -n /usr/local/sbin/tlswitch cli
 EOF

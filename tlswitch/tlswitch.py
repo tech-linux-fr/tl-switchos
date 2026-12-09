@@ -23,6 +23,7 @@ Un seul fichier, uniquement la bibliotheque standard de Python 3.
 
 import fcntl
 import glob
+import io
 import ipaddress
 import json
 import os
@@ -35,7 +36,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.1.2"
 
 ETC = os.environ.get("TLSWITCH_ETC", "/etc/tlswitch")
 RUN = os.environ.get("TLSWITCH_RUN", "/run/tlswitch")
@@ -655,7 +656,41 @@ class Session:
             return self.m.hostname + ("#" if self.priv >= 15 else ">")
         return self.m.hostname + PROMPTS[self.mode]
 
+    FILTRES = ("include", "exclude", "begin", "count")
+
     def run_line(self, line, from_file=False):
+        # filtre facon IOS sur les commandes show : show running-config | include vlan|spanning
+        m = None if from_file else re.match(r"^(\s*(?:do\s+)?sh\S*\s.*?)\s\|\s*(\S+)\s*(.*)$", line.rstrip("\n"), re.I)
+        if m and "show".startswith(re.sub(r"^do\s+", "", m.group(1).strip(), flags=re.I).split()[0].lower()):
+            quoi = [f for f in self.FILTRES if f.startswith(m.group(2).lower())]
+            if len(quoi) != 1:
+                raise CliError("% Filtre : | include, | exclude, | begin ou | count <expression>")
+            motif = m.group(3).strip()
+            if not motif:
+                raise CliError("% Expression manquante apres | %s" % quoi[0])
+            try:
+                rx = re.compile(motif)
+            except re.error:
+                rx = re.compile(re.escape(motif))
+            vraie, tampon = self.out, io.StringIO()
+            self.out = tampon
+            try:
+                self.run_line(m.group(1))
+            finally:
+                self.out = vraie
+            lignes = tampon.getvalue().splitlines()
+            if quoi[0] == "include":
+                lignes = [l for l in lignes if rx.search(l)]
+            elif quoi[0] == "exclude":
+                lignes = [l for l in lignes if not rx.search(l)]
+            elif quoi[0] == "begin":
+                i = next((i for i, l in enumerate(lignes) if rx.search(l)), len(lignes))
+                lignes = lignes[i:]
+            else:
+                lignes = ["Number of lines which match regexp = %d" % sum(1 for l in lignes if rx.search(l))]
+            for l in lignes:
+                self.say(l)
+            return
         raw = line.rstrip("\n")
         if raw.lstrip().startswith("!"):
             return
@@ -1922,7 +1957,7 @@ class Applier:
             # une seule fois par demarrage (pas a chaque commande) ; rappel dans show version
             marque = os.path.join(RUN, "mstpd-absent")
             if not os.path.exists(marque):
-                self.warn.append("mstpd absent : RSTP remplace par STP classique (apt install mstpd)")
+                self.warn.append("mstpd absent : RSTP remplace par STP classique, portfast sans effet (install update l'installe)")
                 try:
                     os.makedirs(RUN, exist_ok=True)
                     open(marque, "w").close()
@@ -1930,6 +1965,10 @@ class Applier:
                     pass
         if use_mstpd:
             self.run("systemctl start --no-block mstpd", ignore=True)
+            # pont encore en STP du noyau (1) : mstpd installe apres coup. Repasser par 0 pour que
+            # le noyau appelle /sbin/bridge-stp et laisse la main a mstpd (2 = STP en espace utilisateur)
+            if not self.dry and sh("cat /sys/class/net/%s/bridge/stp_state 2>/dev/null" % BRIDGE).strip() == "1":
+                self.run("ip link set %s type bridge stp_state 0" % BRIDGE, ignore=True)
         # avec mstpd, stp_state 1 passe la main au demon (via /sbin/bridge-stp)
         self.run("ip link set %s type bridge stp_state %d" % (BRIDGE, 0 if m.stp_mode == "none" else 1), ignore=True)
         if use_mstpd:
@@ -3643,7 +3682,10 @@ def x_cdp(s):
 @EXEC.add("show spanning-tree", "Etat du spanning-tree")
 def x_stp(s):
     m = s.m
-    s.say("Spanning tree enabled protocol %s, bridge priority %d" % (m.stp_mode, m.stp_priority))
+    reel = m.stp_mode
+    if m.stp_mode == "rstp" and not shutil.which("mstpctl"):
+        reel = "stp (classique : mstpd absent, portfast sans effet)"
+    s.say("Spanning tree enabled protocol %s, bridge priority %d" % (reel, m.stp_priority))
     if m.stp_mode == "rstp" and shutil.which("mstpctl"):
         s.say(sh("mstpctl showbridge %s" % BRIDGE).rstrip())
         s.say(sh("mstpctl showport %s" % BRIDGE).rstrip())
@@ -3828,7 +3870,7 @@ def x_version(s):
                                      else "verrou en cours de mise en place" if os.path.exists(GRUB_MDP)
                                      else "NON protege (pose a la prochaine connexion d'un admin)"))
     if s.m.stp_mode == "rstp" and not shutil.which("mstpctl"):
-        s.say("Spanning tree : STP classique (mstpd absent pour RSTP : apt install mstpd)")
+        s.say("Spanning tree : STP classique (mstpd absent : install update l'installe)")
 
 
 @EXEC.add("show clock", "Date et heure")
@@ -5657,6 +5699,9 @@ def main(argv):
         return 0
     if cmd == "boot":
         return boot()
+    if cmd == "reappliquer":     # config en cours appliquee de nouveau (ex. mstpd installe en tache de fond)
+        commit(load_running()[0])
+        return 0
     if cmd == "rollback":
         return 0 if rollback_now("demande manuelle") else 1
     if cmd == "tune":

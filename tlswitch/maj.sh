@@ -116,6 +116,43 @@ if [ -n "$M" ] && command -v systemd-run >/dev/null; then
   systemd-run --quiet --unit tlswitch-firmwares --on-active=90 /bin/sh -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; for p in $M; do apt-get install -y -qq --no-install-recommends \$p || logger -t tlswitch \"firmware \$p indisponible (section non-free-firmware ?)\"; done" 2>/dev/null || true
 fi
 
+# shell de connexion : SFTP/SCP refuses tout de suite (Guacamole restait 30 s a 1 min en attente),
+# ssh admin@switch "<commande>" execute la commande dans la CLI
+if [ -f /usr/local/bin/tlsh ]; then
+  cat > /usr/local/bin/tlsh.tmp <<'EOF'
+#!/bin/sh
+# Shell de connexion des comptes du switch : ouvre la CLI (en root via sudo, le niveau
+# de privilege est verifie dans la CLI d'apres "username ... privilege").
+# ssh admin@switch "show version" : la commande passe par la CLI (memes droits).
+# SFTP/SCP refuses tout de suite : sinon le client (ex. Guacamole) attend une reponse qui ne vient pas.
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    */sftp-server*|*internal-sftp*|scp\ *|rsync\ *)
+      echo "TL-SwitchOS : transfert de fichiers non disponible (SFTP/SCP)" >&2; exit 1 ;;
+  esac
+  if [ "$(id -u)" = 0 ]; then printf '%s\n' "$2" | /usr/local/sbin/tlswitch cli; exit $?; fi
+  printf '%s\n' "$2" | sudo -n /usr/local/sbin/tlswitch cli; exit $?
+fi
+if [ "$(id -u)" = 0 ]; then exec /usr/local/sbin/tlswitch cli "$@"; fi
+exec sudo -n /usr/local/sbin/tlswitch cli
+EOF
+  chmod 755 /usr/local/bin/tlsh.tmp && mv -f /usr/local/bin/tlsh.tmp /usr/local/bin/tlsh
+fi
+
+# RSTP : mstpd (sans lui, STP classique du noyau : 30 s de blocage a chaque branchement, portfast
+# sans effet). Le paquet .deb le tire en dependance ; ici, le cas du fichier .tlsu et du switch dont
+# l'installation avait echoue. En tache de fond (apt peut etre occupe), puis la config en cours est
+# appliquee de nouveau pour passer le pont sous mstpd.
+if command -v systemd-run >/dev/null; then
+  if ! command -v mstpctl >/dev/null; then
+    systemctl reset-failed tlswitch-mstpd.service 2>/dev/null
+    systemd-run --quiet --unit tlswitch-mstpd --on-active=60 /bin/sh -c "export DEBIAN_FRONTEND=noninteractive; i=0; while [ \$i -lt 20 ] && ! apt-get install -y -qq --no-install-recommends mstpd; do i=\$((i+1)); apt-get update -qq; sleep 30; done; command -v mstpctl >/dev/null && { systemctl enable --now mstpd; /usr/local/sbin/tlswitch reappliquer; logger -t tlswitch 'mstpd installe : RSTP actif'; } || logger -t tlswitch 'mstpd indisponible : STP classique'" 2>/dev/null || true
+  elif [ "$(cat /sys/class/net/br0/bridge/stp_state 2>/dev/null)" = 1 ]; then
+    systemctl reset-failed tlswitch-mstpd.service 2>/dev/null
+    systemd-run --quiet --unit tlswitch-mstpd --on-active=30 /bin/sh -c "systemctl enable --now mstpd; /usr/local/sbin/tlswitch reappliquer; logger -t tlswitch 'RSTP actif (mstpd)'" 2>/dev/null || true
+  fi
+fi
+
 # secours : si la version active ne demarre pas, retour automatique (une fois)
 # a la version precedente, puis redemarrage du switch avec elle.
 cat > /usr/local/sbin/tlswitch-secours <<'EOS'
