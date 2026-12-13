@@ -36,7 +36,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 
 ETC = os.environ.get("TLSWITCH_ETC", "/etc/tlswitch")
 RUN = os.environ.get("TLSWITCH_RUN", "/run/tlswitch")

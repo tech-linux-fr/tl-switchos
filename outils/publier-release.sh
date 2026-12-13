@@ -58,9 +58,23 @@ site() {
   log "site vitrine signe : $DEPOT_URL/site/site.tar.gz"
 }
 
+# mstpd (RSTP) n'est pas dans Debian 13 : construit ici une fois par architecture et publie
+# dans le depot APT, d'ou les switchs l'installent (paquet tlswitch : Recommends mstpd).
+mstpd_depot() {
+  local A; A=$(dpkg --print-architecture)
+  ls "$WWW"/pool/main/m/mstpd/mstpd_*_"$A".deb >/dev/null 2>&1 && return 0
+  if bash outils/fabriquer-mstpd.sh "$CACHE/mstpd"; then
+    bash outils/depot-apt.sh ajouter "$CLES" "$WWW" "$CACHE"/mstpd/mstpd_*_"$A".deb
+    log "mstpd publie dans le depot APT : $DEPOT_URL"
+  else
+    log "ATTENTION : mstpd non construit (voir ci-dessus) : les switchs restent en STP classique"
+  fi
+}
+
 if gh release view "$TAG" >/dev/null 2>&1; then
   # version deja publiee : seul le site suit le code (pages, notes de version)
   purger_iso
+  [ -s "$CLES/depot-apt.gpg" ] && [ -e "$WWW/dists/stable/InRelease" ] && mstpd_depot
   [ -s "$CLES/depot-apt.gpg" ] && site
   log "$TAG deja publiee, rien d'autre a faire"; exit 0
 fi
@@ -110,6 +124,7 @@ for f in "${FICHIERS[@]}"; do sha256sum "$f" | sed 's#  .*/#  #' > "$f.sha256"; 
 if [ -n "$DEB" ]; then
   bash outils/depot-apt.sh ajouter "$CLES" "$WWW" "$DEB"
   log "depot APT a jour : $DEPOT_URL"
+  mstpd_depot
 fi
 
 # telechargements : la nouvelle ISO ; l'ancienne est retiree plus tard par purger_iso

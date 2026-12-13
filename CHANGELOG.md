@@ -2,6 +2,12 @@
 
 Numérotation **1.V.C** : V change avec les nouvelles fonctions, C avec les correctifs (sécurité et bugs). Une version corrective se met à jour sans rien changer à la configuration.
 
+## 1.1.3
+
+Correctif.
+
+- **La mise à jour vers 1.1.2 échouait** (« tlswitch : Dépend: mstpd mais il n'est pas installable ») : mstpd n'existe pas dans Debian 13. Il est maintenant construit par le projet et publié dans le dépôt TL-SwitchOS, et le paquet TL-SwitchOS ne l'exige plus (il le recommande). Les switchs l'installent à la mise à jour et passent en RSTP sans redémarrage.
+
 ## 1.1.2
 
 Correctif.

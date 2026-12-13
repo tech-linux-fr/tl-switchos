@@ -45,13 +45,17 @@ case "$ACTION" in
   ajouter)
     DEPOT="${1:?dossier du depot}"; shift
     cle
-    install -d "$DEPOT/pool/main/t/tlswitch"
-    for d in "$@"; do cp "$d" "$DEPOT/pool/main/t/tlswitch/"; done
+    for d in "$@"; do
+      # pool/main/<initiale>/<paquet>/ (tlswitch, mstpd...)
+      N=$(dpkg-deb -f "$d" Package); install -d "$DEPOT/pool/main/${N:0:1}/$N"
+      cp "$d" "$DEPOT/pool/main/${N:0:1}/$N/"
+    done
     cd "$DEPOT"
-    # paquet tlswitch "Architecture: all" : le meme index pour les PC et les cartes ARM (image compacte)
+    # tlswitch "Architecture: all" dans les deux index ; un paquet compile (mstpd) seulement
+    # dans l'index de son architecture (--arch : fichiers *_<arch>.deb et *_all.deb)
     for A in amd64 arm64; do
       install -d dists/stable/main/binary-$A
-      apt-ftparchive packages pool > dists/stable/main/binary-$A/Packages
+      apt-ftparchive --arch "$A" packages pool > dists/stable/main/binary-$A/Packages
       gzip -9nkf dists/stable/main/binary-$A/Packages
     done
     apt-ftparchive \
