@@ -140,18 +140,56 @@ EOF
 fi
 
 # RSTP : mstpd (sans lui, STP classique du noyau : 30 s de blocage a chaque branchement, portfast
-# sans effet). Le paquet .deb le tire en dependance ; ici, le cas du fichier .tlsu et du switch dont
-# l'installation avait echoue. En tache de fond (apt peut etre occupe), puis la config en cours est
-# appliquee de nouveau pour passer le pont sous mstpd.
-if command -v systemd-run >/dev/null; then
-  if ! command -v mstpctl >/dev/null; then
-    systemctl reset-failed tlswitch-mstpd.service 2>/dev/null
-    systemd-run --quiet --unit tlswitch-mstpd --on-active=60 /bin/sh -c "export DEBIAN_FRONTEND=noninteractive; i=0; while [ \$i -lt 20 ] && ! apt-get install -y -qq --no-install-recommends mstpd; do i=\$((i+1)); apt-get update -qq; sleep 30; done; command -v mstpctl >/dev/null && { systemctl enable --now mstpd; /usr/local/sbin/tlswitch reappliquer; logger -t tlswitch 'mstpd installe : RSTP actif'; } || logger -t tlswitch 'mstpd indisponible : STP classique'" 2>/dev/null || true
-  elif [ "$(cat /sys/class/net/br0/bridge/stp_state 2>/dev/null)" = 1 ]; then
-    systemctl reset-failed tlswitch-mstpd.service 2>/dev/null
-    systemd-run --quiet --unit tlswitch-mstpd --on-active=30 /bin/sh -c "systemctl enable --now mstpd; /usr/local/sbin/tlswitch reappliquer; logger -t tlswitch 'RSTP actif (mstpd)'" 2>/dev/null || true
+# sans effet). mstpd vient du depot TL-SwitchOS (absent de Debian 13). Service permanent, lance
+# maintenant et a chaque demarrage : il installe mstpd s'il manque (en attendant qu'apt soit libre,
+# meme si la mise a jour redemarre le switch entre-temps), puis passe le pont sous mstpd.
+systemctl stop tlswitch-mstpd.service 2>/dev/null; systemctl reset-failed tlswitch-mstpd.service 2>/dev/null
+cat > /usr/local/sbin/tlswitch-mstpd <<'EOS'
+#!/bin/sh
+# paquets de service qui doivent etre la : mstpd (RSTP, depot TL-SwitchOS) et snmpd (SNMP, Debian)
+export DEBIAN_FRONTEND=noninteractive
+M=""; command -v mstpctl >/dev/null || M="$M mstpd"; command -v snmpd >/dev/null || M="$M snmpd"
+if [ -n "$M" ]; then
+  i=0
+  while [ $i -lt 20 ]; do
+    apt-get -o DPkg::Lock::Timeout=900 install -y -qq --no-install-recommends $M >/dev/null 2>&1 && break
+    i=$((i+1)); apt-get -o DPkg::Lock::Timeout=900 update -qq >/dev/null 2>&1; sleep 30
+  done
+  logger -t tlswitch "paquets de service :$M -> $(command -v mstpctl >/dev/null && echo mstpd-ok) $(command -v snmpd >/dev/null && echo snmpd-ok)"
+fi
+command -v mstpctl >/dev/null && systemctl enable mstpd >/dev/null 2>&1
+# SNMP : la ligne agentaddress 127.0.0.1 de Debian empeche snmpd d'ouvrir udp:161 (il ajoute
+# les lignes entre elles) ; seule celle de snmpd.conf.d/tlswitch.conf doit rester
+C=/etc/snmp/snmpd.conf
+if [ -f $C ] && grep -qiE '^[[:space:]]*agentaddress' $C; then
+  sed -i -E 's/^([[:space:]]*[Aa][Gg][Ee][Nn][Tt][Aa][Dd][Dd][Rr][Ee][Ss][Ss].*)$/#\1   # coupe par TL-SwitchOS : voir snmpd.conf.d\/tlswitch.conf/' $C
+  if [ -f /etc/snmp/snmpd.conf.d/tlswitch.conf ]; then
+    systemctl reset-failed snmpd 2>/dev/null; systemctl restart snmpd 2>/dev/null && logger -t tlswitch "snmpd : ecoute reseau (udp/161) corrigee"
   fi
 fi
+if [ -n "$M" ] || [ "$(cat /sys/class/net/br0/bridge/stp_state 2>/dev/null)" = 1 ]; then
+  command -v mstpctl >/dev/null && systemctl start mstpd 2>/dev/null
+  # config en cours appliquee de nouveau : pont sous mstpd, snmpd configure (ou arrete si pas de snmp-server)
+  /usr/local/sbin/tlswitch reappliquer && logger -t tlswitch "configuration reappliquee"
+fi
+exit 0
+EOS
+chmod 755 /usr/local/sbin/tlswitch-mstpd
+cat > /etc/systemd/system/tlswitch-mstpd.service <<'EOS'
+[Unit]
+Description=TL-SwitchOS : mstpd (RSTP) et snmpd installes et actifs
+After=network-online.target tlswitch.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tlswitch-mstpd
+TimeoutStartSec=2h
+[Install]
+WantedBy=multi-user.target
+EOS
+systemctl daemon-reload 2>/dev/null || true
+systemctl enable tlswitch-mstpd.service >/dev/null 2>&1 || true
+systemctl start --no-block tlswitch-mstpd.service 2>/dev/null || true
 
 # secours : si la version active ne demarre pas, retour automatique (une fois)
 # a la version precedente, puis redemarrage du switch avec elle.

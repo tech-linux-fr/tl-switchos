@@ -84,7 +84,7 @@ Le journal complet de l'installation est dans `/var/log/tlswitch-install.log`. S
 - **Par le réseau (iPXE)** : `bash construire-iso.sh --ipxe http://192.168.1.5/tlswitch` produit un dossier à copier sur un serveur HTTP, plus l'entrée à ajouter au menu iPXE.
 - **Sur une Debian 13 déjà installée**, depuis le dépôt (dernière version, clé du dépôt vérifiée) :
   ```bash
-  curl -fsSLO https://deb.tech-linux.fr/tlswitchos/installer.sh
+  curl -fsSLO https://repo.tech-linux.fr/tlswitchos/installer.sh
   bash installer.sh
   reboot
   ```

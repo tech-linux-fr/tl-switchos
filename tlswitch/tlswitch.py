@@ -36,7 +36,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.1.3"
+VERSION = "1.1.5"
 
 ETC = os.environ.get("TLSWITCH_ETC", "/etc/tlswitch")
 RUN = os.environ.get("TLSWITCH_RUN", "/run/tlswitch")
@@ -2023,6 +2023,22 @@ class Applier:
             elif self.dry and m.stp_mode == "rstp" and p.portfast:
                 self.run("mstpctl setportadminedge %s %s yes" % (BRIDGE, name))
             self.run("ip link set %s %s" % (name, "down" if p.shutdown or name in errdis else "up"))
+        if m.stp_mode == "rstp" and shutil.which("mstpctl") and not self.dry and bports:
+            # mstpd decouvre les ports par netlink, un peu apres "master br0" : les reglages faits
+            # dans la boucle peuvent tomber avant (ignores, valeurs par defaut de mstpd : tous les
+            # ports en edge, sans BPDU guard). On attend qu'il connaisse les ports, puis on les repose.
+            for _ in range(50):
+                if all(subprocess.run(["mstpctl", "showportdetail", BRIDGE, n], capture_output=True).returncode == 0
+                       for n in bports):
+                    break
+                time.sleep(0.2)
+            for name in bports:
+                p = m.ports[name]
+                self.run("mstpctl setportadminedge %s %s %s" % (BRIDGE, name, "yes" if p.portfast else "no"), ignore=True)
+                # auto-edge garde : un port sans portfast qui ne recoit aucun BPDU passe en edge apres
+                # quelques secondes, et redevient normal au premier BPDU recu
+                self.run("mstpctl setportautoedge %s %s yes" % (BRIDGE, name), ignore=True)
+                self.run("mstpctl setportbpduguard %s %s %s" % (BRIDGE, name, "yes" if p.bpduguard else "no"), ignore=True)
         for name in m.physical:
             p = m.ports[name]
             if p.channel_group is not None:
@@ -2270,14 +2286,18 @@ class Applier:
                 self.run("ecrire %s ; systemctl restart snmpd" % conf)
             elif os.path.isdir("/etc/snmp"):
                 old = open(conf).read() if os.path.exists(conf) else ""
-                if old != content:
+                main_fixed = snmp_main_listen_off()
+                if old != content or main_fixed:
                     self.run("systemctl stop snmpd", ignore=True)
                     snmp_forget_users()
                     write_atomic(conf, content)
                     self.run("systemctl enable snmpd", ignore=True)
                     self.run("systemctl start --no-block snmpd", ignore=True)
+                elif subprocess.run(["systemctl", "is-active", "-q", "snmpd"]).returncode != 0:
+                    self.run("systemctl reset-failed snmpd", ignore=True)
+                    self.run("systemctl start --no-block snmpd", ignore=True)
             else:
-                self.warn.append("snmpd absent (apt install snmpd)")
+                self.warn.append("snmpd absent : install update l'installe")
         elif not self.dry and os.path.exists(conf):
             os.unlink(conf)
             self.run("systemctl disable --now --no-block snmpd", ignore=True)
@@ -2476,6 +2496,26 @@ class Lock:
     def __exit__(self, *a):
         fcntl.flock(self.f, fcntl.LOCK_UN)
         self.f.close()
+
+
+def snmp_main_listen_off(path="/etc/snmp/snmpd.conf"):
+    """Le snmpd.conf de Debian ecoute sur 127.0.0.1,[::1] ; net-snmp AJOUTE chaque ligne
+    agentaddress a la precedente, et udp:161 ne peut plus s'ouvrir apres 127.0.0.1:161
+    ("Error opening specified endpoint"). Seule la ligne de tlswitch.conf doit rester."""
+    try:
+        lines = open(path).read().split("\n")
+    except OSError:
+        return False
+    out, changed = [], False
+    for l in lines:
+        if re.match(r"\s*agentaddress\b", l, re.I):
+            out.append("#" + l + "   # coupe par TL-SwitchOS : voir snmpd.conf.d/tlswitch.conf")
+            changed = True
+        else:
+            out.append(l)
+    if changed:
+        write_atomic(path, "\n".join(out), mode=0o600)
+    return changed
 
 
 def write_atomic(path, text, mode=0o600):
@@ -5433,6 +5473,14 @@ def apt_maj_dispo(say):
 def apt_mettre_a_jour(say):
     """Installe tout ce que proposent les depots (Debian + TL-SwitchOS). Renvoie True si redemarrage requis."""
     cmds = [["apt-get"] + APT_OPTS + ["install", "tlswitch"], ["apt-get"] + APT_OPTS + ["full-upgrade"]]
+    # mstpd (RSTP) vient du depot TL-SwitchOS : installe avec tlswitch s'il manque et qu'il est
+    # disponible (Recommends ne suffit pas : APT::Install-Recommends "false" sur certains switchs)
+    if not shutil.which("mstpctl"):
+        pol = subprocess.run(["apt-cache", "policy", "mstpd"], capture_output=True, text=True,
+                             env=dict(os.environ, LC_ALL="C")).stdout.splitlines()
+        cand = pol[2].split(":", 1)[1].strip() if len(pol) > 2 and "Candidate:" in pol[2] else ""
+        if cand and not cand.startswith("("):
+            cmds[0].append("mstpd")
     if image_compacte():
         # image compacte : le noyau et les gros changements arrivent avec une nouvelle image
         cmds[1] = ["apt-get"] + APT_OPTS + ["upgrade"]
@@ -5444,7 +5492,7 @@ def apt_mettre_a_jour(say):
     # precedente interrompue ou refusee) : on le reinstalle pour relancer la mise a jour
     r = subprocess.run(["dpkg-query", "-W", "-f=${Status} ${Version}", "tlswitch"], capture_output=True, text=True)
     if r.returncode == 0 and "ok installed" in r.stdout and vtuple(r.stdout.split()[-1]) > vtuple(VERSION):
-        cmds[0] = ["apt-get"] + APT_OPTS + ["install", "--reinstall", "tlswitch"]
+        cmds[0] = ["apt-get"] + APT_OPTS + ["install", "--reinstall", "tlswitch"] + cmds[0][len(APT_OPTS) + 3:]
     for cmd in cmds:
         say("$ " + " ".join(c for c in cmd if not c.startswith(("-o", "Dpkg"))))
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=APT_ENV)

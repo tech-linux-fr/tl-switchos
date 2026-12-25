@@ -124,11 +124,11 @@ async function save() { try { await api("/api/save", {}); toast("Configuration e
 /* ---------- navigation ---------- */
 const NAV = [
   ["Supervision", [["dash", "Tableau de bord"], ["ports", "Ports"], ["tables", "Voisins et MAC"]]],
-  ["Configuration", [["vlans", "VLAN"], ["lag", "Agrégats (LACP)"], ["sys", "IP et système"], ["users", "Comptes"]]],
+  ["Configuration", [["vlans", "VLAN"], ["lag", "Agrégats (LACP)"], ["sys", "IP et système"], ["supv", "SNMP, syslog, Prometheus"], ["users", "Comptes"]]],
   ["Maintenance", [["cfg", "Sauvegarde"], ["maj", "Mise à jour"], ["console", "Console CLI"]]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap((g) => g[1]));
-const ICON_OF = { dash: "dash", ports: "ports", tables: "tables", vlans: "vlan", lag: "lag", sys: "sys", users: "users", cfg: "cfg", maj: "maj", console: "console" };
+const ICON_OF = { dash: "dash", ports: "ports", tables: "tables", vlans: "vlan", lag: "lag", sys: "sys", supv: "dash", users: "users", cfg: "cfg", maj: "maj", console: "console" };
 
 /* ---------- connexion ---------- */
 function loginInfo(me) {
@@ -548,8 +548,6 @@ VIEWS.sys = () => {
   const stp = sel([["rstp", "RSTP (rapide, recommandé)"], ["stp", "STP classique"], ["none", "Désactivé"]], ST.stp_mode);
   const prio = sel(Array.from({ length: 16 }, (_, i) => [i * 4096, i * 4096 + (i === 8 ? " (défaut)" : i === 0 ? " (racine forcée)" : "")]), ST.stp_priority);
   const lldp = h("input", { type: "checkbox", checked: ST.lldp });
-  const snmp = h("input", { value: ST.snmp, placeholder: "vide = SNMP coupé" });
-  const loc = h("input", { value: ST.snmp_location });
   const sysCmds = () => {
     const c = [];
     if (hn.value.trim() && hn.value.trim() !== ST.hostname) c.push("hostname " + hn.value.trim());
@@ -560,8 +558,6 @@ VIEWS.sys = () => {
     if (stp.value !== ST.stp_mode) c.push(stp.value === "none" ? "no spanning-tree" : "spanning-tree mode " + stp.value);
     if (String(prio.value) !== String(ST.stp_priority)) c.push("spanning-tree priority " + prio.value);
     if (lldp.checked !== ST.lldp) c.push(lldp.checked ? "lldp run" : "no lldp run");
-    if (snmp.value.trim() !== ST.snmp) c.push(snmp.value.trim() ? "snmp-server community " + snmp.value.trim() + " ro" : "no snmp-server");
-    if (loc.value.trim() !== ST.snmp_location && loc.value.trim()) c.push("snmp-server location " + loc.value.trim());
     return c;
   };
   const sviRows = ST.svis.map((s) => h("tr", {}, h("td", {}, h("b", {}, "Vlan" + s.vid)), h("td", {}, s.dhcp ? "DHCP" : s.addresses.join(", ") || "aucune"),
@@ -576,9 +572,81 @@ VIEWS.sys = () => {
       h("div", { class: "card" }, h("h3", {}, "Général"), field("Nom du switch", hn), field("Passerelle par défaut", gw), field("Serveurs DNS (séparés par des espaces)", dns),
         field("Suffixe DNS", dom, "Nom complet du switch : " + (hn.value || ST.hostname) + "." + (ST.domain || ST.domain_vu || "suffixe") + ". Il est mis dans le certificat HTTPS avec l'adresse IP."),
         field("Serveurs NTP", ntp)),
-      h("div", { class: "card" }, h("h3", {}, "Protocoles"), field("Spanning-tree", stp), field("Priorité du pont", prio), h("label", { class: "check" }, lldp, "LLDP (découverte des voisins)"), field("Communauté SNMP v2c (lecture)", snmp), field("Emplacement SNMP", loc))),
+      h("div", { class: "card" }, h("h3", {}, "Protocoles"), field("Spanning-tree", stp), field("Priorité du pont", prio), h("label", { class: "check" }, lldp, "LLDP (découverte des voisins)"),
+        h("p", { class: "muted" }, "SNMP, syslog et Prometheus : page ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); go("supv"); } }, "SNMP, syslog, Prometheus"), "."))),
     isAdmin() ? h("button", { class: "btn primary", onclick: () => { const c = sysCmds(); if (!c.length) return toast("Rien à changer"); openModal("Appliquer les paramètres système", h("div", {}), () => c); } }, "Appliquer…") : null,
     isAdmin() ? centralCard() : null);
+};
+/* supervision : SNMP v2c/v3, syslog distant, export Prometheus */
+VIEWS.supv = () => {
+  const S = ST.supervision;
+  if (!S) return h("div", { class: "card" }, h("p", { class: "muted" }, "Réservé aux comptes administrateurs (niveau 15)."));
+  const adm = isAdmin();
+  const comm = h("input", { value: ST.snmp === "***" ? "" : ST.snmp, placeholder: "vide = pas de SNMP v2c", autocomplete: "off" });
+  const loc = h("input", { value: ST.snmp_location || "", placeholder: "Baie 1, bureau" });
+  const cont = h("input", { value: S.contact || "", placeholder: "admin@exemple.lan" });
+  const snmpCmds = () => {
+    const c = [];
+    if (comm.value.trim() !== (ST.snmp || "")) c.push(comm.value.trim() ? "snmp-server community " + comm.value.trim() + " ro" : "no snmp-server community");
+    if (loc.value.trim() !== (ST.snmp_location || "") && loc.value.trim()) c.push("snmp-server location " + loc.value.trim());
+    if (cont.value.trim() !== (S.contact || "") && cont.value.trim()) c.push("snmp-server contact " + cont.value.trim());
+    return c;
+  };
+  const addV3 = () => {
+    const n = h("input", { placeholder: "supervision" }), aa = sel([["sha256", "SHA-256 (conseillé)"], ["sha512", "SHA-512"], ["sha", "SHA-1"]], "sha256");
+    const ka = h("input", { type: "password", placeholder: "8 caractères minimum", autocomplete: "new-password" });
+    const pa = sel([["aes", "AES-128"], ["aes256", "AES-256"], ["", "aucun (déconseillé)"]], "aes");
+    const kp = h("input", { type: "password", placeholder: "8 caractères minimum", autocomplete: "new-password" });
+    openModal("Ajouter un utilisateur SNMPv3", h("div", {}, field("Nom", n), field("Authentification", aa), field("Clé d'authentification", ka),
+      field("Chiffrement", pa), field("Clé de chiffrement", kp, "Le superviseur (Zabbix, LibreNMS, PRTG…) doit avoir les mêmes réglages.")),
+      () => n.value.trim() && ka.value ? ["snmp-server user " + n.value.trim() + " auth " + aa.value + " " + ka.value + (pa.value && kp.value ? " priv " + pa.value + " " + kp.value : "")] : []);
+  };
+  const v3rows = S.v3.map((u) => h("tr", {}, h("td", {}, h("b", {}, u.name)), h("td", {}, u.auth.toUpperCase()), h("td", {}, u.priv ? u.priv.toUpperCase() : "aucun"),
+    h("td", { style: "text-align:right" }, adm ? h("button", { class: "btn small danger", onclick: () => { if (confirm("Supprimer l'utilisateur SNMPv3 " + u.name + " ?")) sendCmds(["no snmp-server user " + u.name]); } }, "Supprimer") : null)));
+  const addLog = () => {
+    const ip = h("input", { placeholder: "192.0.2.10" }), pr = sel([["udp", "UDP"], ["tcp", "TCP"]], "udp"), po = h("input", { value: "514", inputmode: "numeric" });
+    openModal("Ajouter un serveur syslog", h("div", {}, field("Adresse", ip), field("Transport", pr), field("Port", po)),
+      () => ip.value.trim() ? [pr.value === "udp" && po.value.trim() === "514" ? "logging host " + ip.value.trim() : "logging host " + ip.value.trim() + " transport " + pr.value + " port " + (po.value.trim() || "514")] : []);
+  };
+  const logrows = S.syslog.map((l) => h("tr", {}, h("td", {}, h("b", {}, l.ip)), h("td", {}, String(l.proto).toUpperCase()), h("td", {}, String(l.port)),
+    h("td", { style: "text-align:right" }, adm ? h("button", { class: "btn small danger", onclick: () => sendCmds(["no logging host " + l.ip]) }, "Retirer") : null)));
+  const niveaux = ["emergencies", "alerts", "critical", "errors", "warnings", "notifications", "informational", "debugging"];
+  const niv = sel(niveaux.map((x, i) => [x, i + " - " + x]), S.niveau);
+  const prom = h("input", { type: "checkbox", checked: S.prom });
+  const pport = h("input", { value: String(S.prom_port), inputmode: "numeric" });
+  const pallow = h("input", { value: S.prom_allow.join(" "), placeholder: "vide = tout le monde (déconseillé)" });
+  const promCmds = () => {
+    const c = [];
+    if (niv.value !== S.niveau) c.push("logging trap " + niv.value);
+    if (prom.checked !== S.prom) c.push(prom.checked ? "prometheus exporter" : "no prometheus exporter");
+    if (prom.checked && pport.value.trim() !== String(S.prom_port)) c.push("prometheus exporter port " + pport.value.trim());
+    const voulu = pallow.value.trim().split(/\s+/).filter(Boolean);
+    if (prom.checked && voulu.join(" ") !== S.prom_allow.join(" ")) {
+      S.prom_allow.filter((n) => !voulu.includes(n)).forEach((n) => c.push("no prometheus exporter allow " + n));
+      voulu.filter((n) => !S.prom_allow.includes(n)).forEach((n) => c.push("prometheus exporter allow " + n));
+    }
+    return c;
+  };
+  const appliquer = (fn) => () => { const c = fn(); if (!c.length) return toast("Rien à changer"); openModal("Appliquer", h("div", {}), () => c); };
+  return h("div", {},
+    S.snmpd ? null : h("div", { class: "card" }, h("p", {}, "snmpd n'est pas encore installé sur ce switch : le SNMP ne répondra qu'après « install update » (page Mise à jour).")),
+    h("div", { class: "grid2" },
+      h("div", { class: "card" }, h("h3", {}, "SNMP"), field("Communauté v2c (lecture seule)", comm, "En clair sur le réseau : préfère SNMPv3 si ton superviseur le permet."),
+        field("Emplacement", loc), field("Contact", cont),
+        adm ? h("button", { class: "btn primary", onclick: appliquer(snmpCmds) }, "Appliquer…") : null),
+      h("div", { class: "card tablewrap" }, h("h3", {}, "Utilisateurs SNMPv3 (chiffré)"),
+        S.v3.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Nom", "Auth", "Chiffrement", ""].map((x) => h("th", {}, x)))), h("tbody", {}, v3rows))
+          : h("p", { class: "muted" }, "Aucun utilisateur SNMPv3."),
+        adm ? h("button", { class: "btn", style: "margin-top:10px", onclick: addV3 }, "Ajouter un utilisateur") : null)),
+    h("div", { class: "grid2" },
+      h("div", { class: "card tablewrap" }, h("h3", {}, "Syslog distant"),
+        S.syslog.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Serveur", "Transport", "Port", ""].map((x) => h("th", {}, x)))), h("tbody", {}, logrows))
+          : h("p", { class: "muted" }, "Aucun serveur syslog : les journaux restent sur le switch."),
+        adm ? h("button", { class: "btn", style: "margin-top:10px", onclick: addLog }, "Ajouter un serveur") : null),
+      h("div", { class: "card" }, h("h3", {}, "Niveau syslog et export Prometheus"), field("Niveau envoyé au syslog", niv),
+        h("label", { class: "check" }, prom, "Export Prometheus (trafic, erreurs, STP, sécurité par port)"),
+        field("Port", pport), field("Réseaux autorisés (séparés par des espaces)", pallow, "Exemple : 192.0.2.0/24. Adresse de l'export : http://<switch>:" + S.prom_port + "/metrics"),
+        adm ? h("button", { class: "btn primary", onclick: appliquer(promCmds) }, "Appliquer…") : null)));
 };
 /* gestion centrale (TL-Manager) : appairage par code a 6 chiffres */
 function centralCard() {

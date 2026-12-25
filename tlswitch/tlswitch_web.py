@@ -14,6 +14,7 @@ import io
 import json
 import os
 import secrets
+import shutil
 import socketserver
 import ssl
 import subprocess
@@ -169,7 +170,12 @@ def state(priv=15):
                   "shutdown": s.shutdown} for v, s in sorted(m.svis.items())],
         "ips": ips, "gateway": m.gateway, "dns": m.dns, "ntp": m.ntp, "stp_mode": m.stp_mode,
         "stp_priority": m.stp_priority, "lldp": m.lldp, "snmp": (m.snmp_community or "") if priv >= 15 else ("***" if m.snmp_community else ""),
-        "snmp_location": m.snmp_location, "users": [{"name": u, "priv": v[0]} for u, v in sorted(m.users.items())],
+        "snmp_location": m.snmp_location,
+        "supervision": ({"snmpd": bool(shutil.which("snmpd")), "contact": m.snmp_contact,
+                         "v3": [{"name": n, "auth": u[0], "priv": u[2] or ""} for n, u in sorted(m.snmp_users.items())],
+                         "syslog": [{"ip": x[0], "proto": x[1], "port": x[2]} for x in m.log_hosts], "niveau": m.log_level,
+                         "prom": m.prom, "prom_port": m.prom_port, "prom_allow": list(m.prom_allow)} if priv >= 15 else None),
+        "users": [{"name": u, "priv": v[0]} for u, v in sorted(m.users.items())],
         "unsaved": T.unsaved(), "rollback": T.rollback_pending(), "errors": errs,
         "domain": m.domain, "domain_vu": T.suffixe_dns(m),
         "sso": ({"issuer": m.sso.get("issuer", ""), "client_id": m.sso.get("client_id", ""),

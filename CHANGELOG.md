@@ -2,6 +2,22 @@
 
 Numérotation **1.V.C** : V change avec les nouvelles fonctions, C avec les correctifs (sécurité et bugs). Une version corrective se met à jour sans rien changer à la configuration.
 
+## 1.1.5
+
+Correctif.
+
+- **Page « SNMP, syslog, Prometheus » dans l'interface web** (menu Configuration) : communauté v2c, emplacement, contact, utilisateurs SNMPv3 (ajout, suppression), serveurs syslog distants, niveau syslog et export Prometheus avec ses réseaux autorisés. Avant, seuls la communauté v2c et l'emplacement étaient réglables depuis le web.
+- **SNMP présent sur tous les switchs** : snmpd était un paquet facultatif de l'installation et manquait sur certains switchs (« snmpd absent »). Il est maintenant installé avec TL-SwitchOS, et la configuration `snmp-server` s'applique dès son arrivée.
+- **SNMP joignable depuis le réseau** : le fichier `snmpd.conf` d'origine de Debian n'écoute que sur 127.0.0.1, et sa ligne s'ajoutait à celle de TL-SwitchOS. snmpd ne pouvait alors plus ouvrir le port 161 et s'arrêtait au démarrage (« Error opening specified endpoint udp:161 »). Cette ligne est maintenant mise en commentaire et snmpd redémarré.
+- **Nouvelle adresse du dépôt : `https://repo.tech-linux.fr/tlswitchos`**. Les switchs y basculent d'eux-mêmes à cette mise à jour. L'ancienne adresse `deb.tech-linux.fr` répond toujours, pour les switchs pas encore à jour.
+- **Portfast et BPDU Guard bien transmis à RSTP** : mstpd découvre les ports un instant après leur ajout au pont, et les réglages posés avant étaient perdus. Tous les ports se retrouvaient en edge (même la liaison vers un autre switch) et sans BPDU Guard. Le switch attend maintenant que mstpd connaisse chaque port, puis lui applique `spanning-tree portfast` et `spanning-tree bpduguard enable` comme dans la configuration.
+
+## 1.1.4
+
+Correctif.
+
+- **mstpd vraiment installé à la mise à jour** : avec la 1.1.3, les switchs réglés pour ne pas installer les paquets recommandés n'avaient pas mstpd, et l'installation en tâche de fond était perdue si la mise à jour redémarrait le switch. `install update` l'installe maintenant avec TL-SwitchOS, et un service de démarrage le rattrape si besoin, puis passe le switch en RSTP.
+
 ## 1.1.3
 
 Correctif.
